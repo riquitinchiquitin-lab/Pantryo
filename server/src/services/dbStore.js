@@ -908,6 +908,7 @@ class EncryptedDatabaseStore {
       updatedAt: new Date().toISOString(),
     };
     this.systemSettings = null;
+    this.learnedProducts = [];
     this.dataVersion = Date.now();
 
     this.init();
@@ -963,6 +964,7 @@ class EncryptedDatabaseStore {
         this.lastRestoreAt = sqliteSnapshot.lastRestoreAt || null;
         this.fido2Policy = sqliteSnapshot.fido2Policy || { allUsersRequired: false, enforced: false };
         this.systemSettings = sqliteSnapshot.systemSettings || null;
+        this.learnedProducts = Array.isArray(sqliteSnapshot.learnedProducts) ? sqliteSnapshot.learnedProducts : [];
         this.users = (this.users || []).filter((u) => u && u.id);
 
         const hasAdmin = this.users.some((u) => u.role === "ADMIN" || u.id === "usr_admin");
@@ -1048,6 +1050,7 @@ class EncryptedDatabaseStore {
             updatedAt: new Date().toISOString(),
           };
           this.systemSettings = decrypted.systemSettings || null;
+          this.learnedProducts = Array.isArray(decrypted.learnedProducts) ? decrypted.learnedProducts : [];
 
           // Policy enforcement: all users must use FIDO2
           this.users = (this.users || []).filter((u) => u && !u.isDefaultAdmin);
@@ -1203,6 +1206,7 @@ class EncryptedDatabaseStore {
         lastRestoreAt: this.lastRestoreAt,
         fido2Policy: this.fido2Policy || { allUsersRequired: false, enforced: false },
         systemSettings: this.systemSettings || null,
+        learnedProducts: Array.isArray(this.learnedProducts) ? this.learnedProducts : [],
       };
 
       let anySaved = false;
@@ -1451,6 +1455,7 @@ class EncryptedDatabaseStore {
       savedLists: this.savedLists,
       fido2Policy: this.fido2Policy || { allUsersRequired: false, enforced: false },
       systemSettings: this.systemSettings || null,
+      learnedProducts: Array.isArray(this.learnedProducts) ? this.learnedProducts : [],
     };
 
     const checksum = computeChecksum(rawData);
@@ -1576,6 +1581,7 @@ class EncryptedDatabaseStore {
         };
       }
       if (restoredData.systemSettings) this.systemSettings = restoredData.systemSettings;
+      if (Array.isArray(restoredData.learnedProducts)) this.learnedProducts = restoredData.learnedProducts;
     } else {
       // Merge mode
       if (Array.isArray(restoredData.items)) {

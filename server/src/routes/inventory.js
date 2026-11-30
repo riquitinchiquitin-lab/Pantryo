@@ -6,6 +6,7 @@ import { analyzeFoodImage, analyzeReceiptText, analyzeReceiptImage, analyzeFlyer
 import { dbStore } from "../services/dbStore.js";
 import { analyzePackagingText, analyzeMultiItemPackagingText } from "../services/packagingAnalyzer.js";
 import { resolveBarcodeUnified, searchCanadianAndPluDatabase, IFPS_PLU_CODES, CANADIAN_NUTRIENT_FILE_CATALOG } from "../services/groceryDbService.js";
+import { learnedCatalogService } from "../services/learnedCatalogService.js";
 import { parseQuebecReceiptText } from "../services/quebecReceiptParser.js";
 import { getBilingualNames, translateFoodItem, isTextFrench } from "../services/foodTranslator.js";
 import { requireAdmin } from "./admin.js";
@@ -216,6 +217,22 @@ router.post("/scan", async (req, res) => {
       });
     }
 
+    // 0. Instant local lookup from previously Gemini-learned items (zero API latency)
+    const learnedScanHit = learnedCatalogService.lookupByImageHash(imageBase64, language);
+    if (learnedScanHit) {
+      console.log(`[Pantryo Scan] ⚡ Instant local learned DB hit: ${learnedScanHit.name}`);
+      return res.status(200).json({
+        success: true,
+        detectionMethod: "Local Learned DB (Gemini-trained)",
+        fromLocalLearnedDb: true,
+        item: learnedScanHit,
+        items: [learnedScanHit],
+        summary: (language || "EN").toUpperCase().startsWith("FR")
+          ? `Reconnu instantanément (base locale) : ${learnedScanHit.name}`
+          : `Instantly recognized (local DB): ${learnedScanHit.name}`,
+      });
+    }
+
     const apiKey = (process.env.GEMINI_API_KEY || dbStore?.systemSettings?.geminiApiKey || "").trim();
     const isApiKeyConfigured = Boolean(
       apiKey &&
@@ -228,6 +245,10 @@ router.post("/scan", async (req, res) => {
       try {
         const result = await analyzeFoodImage(imageBase64, mimeType, language);
         if (result && result.success && result.items && result.items.length > 0) {
+          learnedCatalogService.learnFromItems(result.items, {
+            imageBase64,
+            source: "gemini_scan",
+          });
           console.log(`[Pantryo Scan] ✅ Detected ${result.items.length} item(s) (method: ${result.detectionMethod || 'Gemini Vision'})`);
           return res.status(200).json(result);
         } else if (result && result.rateLimited) {
@@ -250,6 +271,17 @@ router.post("/scan", async (req, res) => {
     }
 
     if (ocrText && ocrText.length > 3) {
+      // Check Gemini-trained local DB via OCR text before generic heuristics
+      const ocrLearnedHit = learnedCatalogService.matchOcrText(ocrText, language);
+      if (ocrLearnedHit) {
+        return res.status(200).json({
+          success: true,
+          detectionMethod: "Local Learned DB (OCR + Gemini-trained)",
+          fromLocalLearnedDb: true,
+          item: ocrLearnedHit,
+          items: [ocrLearnedHit],
+        });
+      }
       const isFr = (language || "EN").toUpperCase() === "FR";
 
       // Auto-Method 1: Check if photo is a receipt
@@ -627,6 +659,24 @@ router.post("/scan-produce", async (req, res) => {
       }
     }
 
+    // 3b. Instant local learned DB check by photo hash before calling Gemini
+    if (imageBase64) {
+      const learnedProduceHit = learnedCatalogService.lookupByImageHash(imageBase64, language);
+      if (learnedProduceHit) {
+        return res.status(200).json({
+          success: true,
+          source: "local_learned_db",
+          identifiedMethod: "produce",
+          fromLocalLearnedDb: true,
+          item: learnedProduceHit,
+          items: [learnedProduceHit],
+          summary: isFr
+            ? `Reconnu instantanément (base locale) : ${learnedProduceHit.name}`
+            : `Instantly recognized (local DB): ${learnedProduceHit.name}`,
+        });
+      }
+    }
+
     // 4. Multimodal AI Produce Vision via Gemini (Recognizes 100% of all fruits, vegetables & fresh herbs)
     const apiKey = (process.env.GEMINI_API_KEY || dbStore?.systemSettings?.geminiApiKey || "").trim();
     const isApiKeyConfigured = Boolean(
@@ -651,6 +701,11 @@ router.post("/scan-produce", async (req, res) => {
               ? `Reconnu par vision IA Gemini multimodale (${it.nameFr || it.name})`
               : `Recognized by multimodal Gemini AI vision (${it.nameEn || it.name})`,
           };
+
+          learnedCatalogService.learnFromItems([candidate], {
+            imageBase64,
+            source: "gemini_produce",
+          });
 
           return res.status(200).json({
             success: true,
@@ -874,6 +929,16 @@ router.post("/gemini-validate", async (req, res) => {
     }
 
     const validation = await validateFoodItemWithGemini(imageBase64, currentCandidate, mimeType, language);
+    if (validation && validation.success) {
+      const validatedItem = validation.correctedItem || validation.item || currentCandidate;
+      if (validatedItem) {
+        learnedCatalogService.learnFromItems([validatedItem], {
+          imageBase64,
+          barcode: currentCandidate?.barcode || validatedItem?.barcode,
+          source: "gemini_validate",
+        });
+      }
+    }
     return res.json(validation);
   } catch (err) {
     console.error("[Inventory Route] /gemini-validate error:", err.message || err);
@@ -994,6 +1059,9 @@ router.post("/scan-flyer", async (req, res) => {
     if (isApiKeyConfigured) {
       try {
         const result = await analyzeFlyerImage(imageBase64, mimeType, language);
+        if (result && result.success && Array.isArray(result.items) && result.items.length > 0) {
+          learnedCatalogService.learnFromItems(result.items, { source: "gemini_flyer" });
+        }
         return res.status(200).json(result);
       } catch (err) {
         console.warn("[Inventory Route] Gemini flyer vision call failed, trying local fallback:", err.message);
@@ -1622,7 +1690,16 @@ router.post("/scan-receipt-text", async (req, res) => {
       });
     }
 
+    const cached = learnedCatalogService.lookupReceiptCache(receiptText);
+    if (cached) {
+      return res.status(200).json({ ...cached, fromLocalLearnedDb: true });
+    }
+
     const result = await analyzeReceiptText(receiptText, language);
+    if (result && result.success && Array.isArray(result.items) && result.items.length > 0) {
+      learnedCatalogService.learnFromItems(result.items, { source: "gemini_receipt" });
+      learnedCatalogService.saveReceiptCache(receiptText, result);
+    }
     return res.status(200).json(result);
   } catch (error) {
     console.error("[Inventory Route] /scan-receipt-text error:", error.message || error);
@@ -1649,7 +1726,16 @@ router.post("/scan-receipt-photo", async (req, res) => {
       });
     }
 
+    const cached = learnedCatalogService.lookupReceiptCache(imageBase64);
+    if (cached) {
+      return res.status(200).json({ ...cached, fromLocalLearnedDb: true });
+    }
+
     const result = await analyzeReceiptImage(imageBase64, mimeType, language);
+    if (result && result.success && Array.isArray(result.items) && result.items.length > 0) {
+      learnedCatalogService.learnFromItems(result.items, { source: "gemini_receipt" });
+      learnedCatalogService.saveReceiptCache(imageBase64, result);
+    }
     return res.status(200).json(result);
   } catch (error) {
     console.error("[Inventory Route] /scan-receipt-photo error:", error.message || error);
@@ -1666,10 +1752,10 @@ router.post("/scan-receipt-photo", async (req, res) => {
  * Resolves a UPC-A, UPC-E, EAN barcode, or 4-5 digit PLU produce code.
  * Prioritizes:
  *  1. Existing household inventory cache
- *  2. Canadian Nutrient File (CNF) & Health Canada standards
- *  3. IFPS Global Produce PLU Database (Canadian retail standard)
- *  4. Open Food Facts Canada (ca.openfoodfacts.org)
- *  5. Open Food Facts Global (world.openfoodfacts.org)
+ *  2. Local Gemini-trained learned product database
+ *  3. Canadian Nutrient File (CNF) & Health Canada standards
+ *  4. IFPS Global Produce PLU Database (Canadian retail standard)
+ *  5. Open Food Facts Canada (ca.openfoodfacts.org) & Global
  */
 router.get("/barcode/:code", async (req, res) => {
   try {
@@ -1710,8 +1796,21 @@ router.get("/barcode/:code", async (req, res) => {
       });
     }
 
-    // 2. Query Unified Canadian & Open Grocery Engine
+    // 2. Check Local Gemini-Trained Learned Product DB (instant, zero external latency)
+    const learnedBarcodeHit = learnedCatalogService.lookupByBarcode(rawCode, language);
+    if (learnedBarcodeHit) {
+      console.info(`[Pantryo Barcode] ⚡ Resolved ${rawCode} from local learned DB: ${learnedBarcodeHit.item.name}`);
+      return res.status(200).json(learnedBarcodeHit);
+    }
+
+    // 3. Query Unified Canadian & Open Grocery Engine
     const resolved = await resolveBarcodeUnified(rawCode, language);
+    if (resolved && resolved.success && resolved.item) {
+      learnedCatalogService.learnFromItems([resolved.item], {
+        barcode: rawCode,
+        source: resolved.source || "barcode_resolver",
+      });
+    }
     return res.status(200).json(resolved);
   } catch (err) {
     console.error("[Pantryo Barcode] Error resolving code:", err);
@@ -1727,6 +1826,10 @@ router.get("/plu/:code", async (req, res) => {
   try {
     const rawCode = String(req.params.code || "").trim().replace(/[^0-9]/g, "");
     const language = String(req.query.language || "FR").toUpperCase();
+    const learnedPluHit = learnedCatalogService.lookupByBarcode(rawCode, language);
+    if (learnedPluHit) {
+      return res.status(200).json(learnedPluHit);
+    }
     const resolved = await resolveBarcodeUnified(rawCode, language);
     return res.status(200).json(resolved);
   } catch (err) {
@@ -1736,7 +1839,7 @@ router.get("/plu/:code", async (req, res) => {
 
 /**
  * GET /api/v1/inventory/search-db
- * Fast live search across the Canadian Nutrient File (CNF) & IFPS Produce Database
+ * Fast live search across Local Gemini-Trained DB + Canadian Nutrient File (CNF) & IFPS Produce Database
  */
 router.get("/search-db", (req, res) => {
   try {
@@ -1746,12 +1849,35 @@ router.get("/search-db", (req, res) => {
       return res.status(200).json({ success: true, count: 0, results: [] });
     }
 
-    const results = searchCanadianAndPluDatabase(query, language);
+    const learnedResults = learnedCatalogService.searchLearned(query, language, 8);
+    const catalogResults = searchCanadianAndPluDatabase(query, language);
+    const seenNames = new Set(learnedResults.map((r) => String(r.name || "").toLowerCase().trim()));
+    const mergedResults = [
+      ...learnedResults,
+      ...catalogResults.filter((r) => !seenNames.has(String(r.name || "").toLowerCase().trim())),
+    ];
+
     return res.status(200).json({
       success: true,
       query,
-      count: results.length,
-      results,
+      count: mergedResults.length,
+      learnedCount: learnedResults.length,
+      results: mergedResults,
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+/**
+ * GET /api/v1/inventory/learned-db/stats
+ * Returns statistics about Gemini-extracted products cached in the local encrypted database
+ */
+router.get("/learned-db/stats", (_req, res) => {
+  try {
+    return res.status(200).json({
+      success: true,
+      ...learnedCatalogService.getStats(),
     });
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message });
