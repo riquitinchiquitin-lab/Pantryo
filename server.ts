@@ -8,6 +8,7 @@ import inventoryRouter from "./server/src/routes/inventory.js";
 import recipesRouter from "./server/src/routes/recipes.js";
 import adminRouter from "./server/src/routes/admin.js";
 import authFido2Router from "./server/src/routes/authFido2.js";
+import { requireAuth } from "./server/src/services/sessionTokenService.js";
 
 // Ensure DISABLE_HMR is set in development for AI Studio environment
 if (process.env.DISABLE_HMR === undefined) {
@@ -238,13 +239,13 @@ app.use(["/api/v1/admin", "/api/admin"], adminRouter);
 app.use(["/api/v1/auth/fido2", "/api/auth/fido2"], authFido2Router);
 app.use(["/api/v1/auth", "/api/auth"], adminRouter);
 
-// Model diagnostic endpoint
-app.get(["/api/v1/model/status", "/api/model/status"], async (req, res) => {
+// Model diagnostic endpoint (authenticated)
+app.get(["/api/v1/model/status", "/api/model/status"], requireAuth, async (req, res) => {
   try {
     const status = await getModelStatus();
     res.json(status);
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err.message });
+    res.status(500).json({ success: false, error: "Failed to retrieve model status" });
   }
 });
 
@@ -254,7 +255,6 @@ app.get("/api/health", (req, res) => {
     status: "ok",
     service: "Kitchen Komrade API Server",
     timestamp: new Date().toISOString(),
-    geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
   });
 });
 
@@ -288,13 +288,16 @@ app.use((err: any, req: express.Request, res: express.Response, next: express.Ne
   console.error("[Pantryo Server API Error]", err?.message || err);
   if (req.path.startsWith("/api") || req.originalUrl?.startsWith("/api")) {
     const statusCode = err.status || err.statusCode || (err.type === "entity.too.large" ? 413 : 500);
+    const isProd = process.env.NODE_ENV === "production";
     return res.status(statusCode).json({
       success: false,
       error: err.type === "entity.too.large"
         ? "Photo payload exceeds allowable size (50MB). Please select a compressed photo."
+        : isProd && statusCode >= 500
+        ? "Internal server error occurred"
         : (err.message || "Internal server error occurred"),
       status: statusCode,
-      details: err.message,
+      ...(isProd ? {} : { details: err.message }),
     });
   }
   next(err);
@@ -365,6 +368,7 @@ app.get(["/manifest.webmanifest", "/manifest.json"], (req, res, next) => {
 
 // Explicitly serve public static assets (icons, screenshots, logo, avatars)
 app.use(express.static(path.join(process.cwd(), "public"), {
+  dotfiles: "deny",
   maxAge: "1d",
   setHeaders: (res, filePath) => {
     if (filePath.endsWith(".webmanifest") || filePath.endsWith("manifest.json")) {
@@ -402,7 +406,22 @@ async function startServer() {
   } else {
     const distPath = path.join(process.cwd(), "dist");
 
-    app.use(express.static(distPath));
+    // Security: Block direct downloads of compiled backend bundle, source maps, and dotfiles (CWE-200 / CWE-540)
+    app.use((req, res, next) => {
+      const lowerPath = req.path.toLowerCase();
+      if (
+        lowerPath.endsWith(".map") ||
+        lowerPath.endsWith(".cjs") ||
+        lowerPath === "/server.cjs" ||
+        lowerPath.includes("/.") ||
+        lowerPath.startsWith("/.")
+      ) {
+        return res.status(404).type("text/plain").send("Not Found");
+      }
+      return next();
+    });
+
+    app.use(express.static(distPath, { dotfiles: "deny" }));
     app.use((req, res) => {
       res.sendFile(path.join(distPath, "index.html"));
     });

@@ -1371,9 +1371,24 @@ router.put("/users/:id/avatar", requireAuth, (req, res) => {
     }
 
     const { avatarUrl } = req.body;
-    if (!avatarUrl) return res.status(400).json({ error: "Avatar URL is required" });
-    const updated = dbStore.updateUserAvatar(req.params.id, avatarUrl);
-    res.json(updated);
+    if (!avatarUrl || typeof avatarUrl !== "string") {
+      return res.status(400).json({ error: "Avatar URL is required" });
+    }
+
+    const trimmed = avatarUrl.trim();
+    const isSafeRelative = /^\/avatars\/[a-zA-Z0-9._/-]+$/.test(trimmed) && !trimmed.includes("..");
+    const isSafeHttps = /^https:\/\/[^\s"'<>]+$/i.test(trimmed);
+    const isSafeDataImage = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed);
+
+    if (!isSafeRelative && !isSafeHttps && !isSafeDataImage) {
+      return res.status(400).json({
+        error: "Invalid avatar URL. Only /avatars/ paths, HTTPS image URLs, or base64 PNG/JPEG/WebP/GIF images are permitted.",
+      });
+    }
+
+    const updated = dbStore.updateUserAvatar(req.params.id, trimmed);
+    const { passwordHash: _, recoveryCodes: __, totpSecret: ___, ...safeUser } = updated;
+    res.json(safeUser);
   } catch (err) {
     res.status(400).json({ error: err.message });
   }

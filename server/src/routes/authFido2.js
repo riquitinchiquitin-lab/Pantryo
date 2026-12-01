@@ -195,7 +195,17 @@ router.post("/register-verify", requireAuth, async (req, res) => {
  */
 router.post("/auth-options", async (req, res) => {
   try {
+    const clientIp = req.ip || req.headers["x-forwarded-for"] || "127.0.0.1";
     const { userId, username, discoverable } = req.body || {};
+    const targetIdentifier = username || userId || "passkey_options";
+
+    const throttleCheck = rateLimiter.check(clientIp, targetIdentifier);
+    if (throttleCheck.throttled) {
+      return res.status(429).json({
+        error: throttleCheck.message,
+        retryAfterMs: throttleCheck.delayMs,
+      });
+    }
 
     if (discoverable) {
       const options = await fido2Service.createDiscoverableAuthenticationOptions(req);
@@ -233,8 +243,19 @@ router.post("/auth-options", async (req, res) => {
  * Verifies WebAuthn authentication response (user-specific or discoverable passkey)
  */
 router.post("/auth-verify", async (req, res) => {
+  const clientIp = req.ip || req.headers["x-forwarded-for"] || "127.0.0.1";
+  const { userId, username, challengeId, response } = req.body || {};
+  const targetIdentifier = username || userId || "passkey_verify";
+
   try {
-    const { userId, username, challengeId, response } = req.body || {};
+    const throttleCheck = rateLimiter.check(clientIp, targetIdentifier);
+    if (throttleCheck.throttled) {
+      return res.status(429).json({
+        error: throttleCheck.message,
+        retryAfterMs: throttleCheck.delayMs,
+      });
+    }
+
     if (!response) {
       return res.status(400).json({ error: "Missing authentication response payload" });
     }
@@ -250,6 +271,7 @@ router.post("/auth-verify", async (req, res) => {
     } else {
       user = findUser(userId || username);
       if (!user) {
+        rateLimiter.recordFailure(clientIp, targetIdentifier);
         return res.status(404).json({ error: "User not found" });
       }
 
@@ -262,6 +284,7 @@ router.post("/auth-verify", async (req, res) => {
         }
         const match = (user.fido2Credentials || []).find((c) => c.id === response.id);
         if (!match) {
+          rateLimiter.recordFailure(clientIp, targetIdentifier);
           return res.status(400).json({ error: "Invalid simulated FIDO2 key" });
         }
         match.counter += 1;
@@ -272,7 +295,9 @@ router.post("/auth-verify", async (req, res) => {
       }
     }
 
-    const { passwordHash: _, recoveryCodes: __, ...safeUser } = user;
+    rateLimiter.recordSuccess(clientIp, targetIdentifier);
+
+    const { passwordHash: _, recoveryCodes: __, totpSecret: ___, ...safeUser } = user;
     const token = issueSessionToken(user);
 
     res.json({
@@ -283,6 +308,7 @@ router.post("/auth-verify", async (req, res) => {
       message: "FIDO2 2FA verification successful",
     });
   } catch (err) {
+    rateLimiter.recordFailure(clientIp, targetIdentifier);
     res.status(400).json({ error: err.message });
   }
 });
@@ -322,7 +348,7 @@ router.post("/verify-recovery-code", async (req, res) => {
 
     rateLimiter.recordSuccess(clientIp, targetIdentifier);
 
-    const { passwordHash: _, recoveryCodes: __, ...safeUser } = user;
+    const { passwordHash: _, recoveryCodes: __, totpSecret: ___, ...safeUser } = user;
     const token = issueSessionToken(user);
 
     res.json({
@@ -406,7 +432,7 @@ router.post("/simulate-auth", (req, res) => {
       return res.status(400).json({ error: result.error || "Simulation failed" });
     }
 
-    const { passwordHash: _, recoveryCodes: __, ...safeUser } = user;
+    const { passwordHash: _, recoveryCodes: __, totpSecret: ___, ...safeUser } = user;
     const token = issueSessionToken(user);
 
     res.json({

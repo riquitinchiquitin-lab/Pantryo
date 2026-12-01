@@ -355,14 +355,26 @@ export const fido2Service = {
   async _verifyCredentialAssertion(credential, expectedChallenge, clientResponse, req) {
     const { expectedOrigins, expectedRPIDs } = getRpIdAndOrigin(req);
 
-    // If clientDataJSON contains an origin, also accept it if from the same hostname
+    // If clientDataJSON contains an origin, ONLY accept it if its hostname strictly matches expectedRPIDs (CWE-346)
     if (clientResponse.response?.clientDataJSON) {
       try {
         const decodedClient = JSON.parse(
           Buffer.from(clientResponse.response.clientDataJSON, "base64url").toString("utf8")
         );
-        if (decodedClient.origin && !expectedOrigins.includes(decodedClient.origin)) {
-          expectedOrigins.push(decodedClient.origin);
+        if (decodedClient.origin) {
+          const parsedOrigin = new URL(decodedClient.origin);
+          const isValidProto = parsedOrigin.protocol === "https:" || parsedOrigin.protocol === "http:";
+          const normalizedHost =
+            parsedOrigin.hostname === "127.0.0.1" || parsedOrigin.hostname === "0.0.0.0"
+              ? "localhost"
+              : parsedOrigin.hostname;
+          if (
+            isValidProto &&
+            expectedRPIDs.includes(normalizedHost) &&
+            !expectedOrigins.includes(parsedOrigin.origin)
+          ) {
+            expectedOrigins.push(parsedOrigin.origin);
+          }
         }
       } catch (_) {}
     }
