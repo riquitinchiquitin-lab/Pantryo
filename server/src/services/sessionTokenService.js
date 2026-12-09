@@ -34,6 +34,18 @@ function getSessionSecret() {
 
 const SESSION_SECRET = getSessionSecret();
 
+// Server-side revocation list (token signature -> expiresAt) for immediate logout invalidation (CWE-613)
+const revokedTokens = new Map();
+
+function pruneRevokedTokens() {
+  const now = Date.now();
+  for (const [sig, exp] of revokedTokens.entries()) {
+    if (exp < now) revokedTokens.delete(sig);
+  }
+}
+const pruneInterval = setInterval(pruneRevokedTokens, 10 * 60 * 1000);
+if (typeof pruneInterval.unref === "function") pruneInterval.unref();
+
 /**
  * Issues a cryptographically signed HMAC-SHA256 session token
  * Token format: pst.<base64Payload>.<hmacSignatureHex>
@@ -60,8 +72,86 @@ export function issueSessionToken(user, expiresInDays = 7) {
 }
 
 /**
+ * Issues a short-lived (5 min) signed pending-2FA token after password verification (CWE-287)
+ */
+export function issuePending2FAToken(user, ttlMinutes = 5) {
+  if (!user || !user.id) {
+    throw new Error("Cannot issue pending 2FA token for invalid user");
+  }
+
+  const payload = {
+    userId: user.id,
+    purpose: "pending_2fa",
+    issuedAt: Date.now(),
+    expiresAt: Date.now() + ttlMinutes * 60 * 1000,
+  };
+
+  const payloadBase64 = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const signature = crypto
+    .createHmac("sha256", SESSION_SECRET)
+    .update(`p2fa.${payloadBase64}`)
+    .digest("hex");
+
+  return `p2fa.${payloadBase64}.${signature}`;
+}
+
+/**
+ * Verifies a short-lived pending-2FA token
+ */
+export function verifyPending2FAToken(tokenString) {
+  if (!tokenString || typeof tokenString !== "string" || !tokenString.startsWith("p2fa.")) {
+    return null;
+  }
+
+  const parts = tokenString.split(".");
+  if (parts.length !== 3) return null;
+
+  const [, payloadBase64, signature] = parts;
+  const expectedSignature = crypto
+    .createHmac("sha256", SESSION_SECRET)
+    .update(`p2fa.${payloadBase64}`)
+    .digest("hex");
+
+  const sigBuffer = Buffer.from(signature, "hex");
+  const expectedBuffer = Buffer.from(expectedSignature, "hex");
+  if (sigBuffer.length !== expectedBuffer.length || !crypto.timingSafeEqual(sigBuffer, expectedBuffer)) {
+    return null;
+  }
+
+  try {
+    const payload = JSON.parse(Buffer.from(payloadBase64, "base64url").toString("utf8"));
+    if (!payload.userId || payload.purpose !== "pending_2fa" || !payload.expiresAt) {
+      return null;
+    }
+    if (Date.now() > payload.expiresAt) return null;
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Revokes an active session token immediately (e.g., on logout)
+ */
+export function revokeSessionToken(tokenString) {
+  if (!tokenString || typeof tokenString !== "string" || !tokenString.startsWith("pst.")) {
+    return false;
+  }
+  const parts = tokenString.split(".");
+  if (parts.length !== 3) return false;
+  const [, payloadBase64, signature] = parts;
+  let expiresAt = Date.now() + 7 * 24 * 60 * 60 * 1000;
+  try {
+    const payload = JSON.parse(Buffer.from(payloadBase64, "base64url").toString("utf8"));
+    if (payload?.expiresAt) expiresAt = payload.expiresAt;
+  } catch (_) {}
+  revokedTokens.set(signature, expiresAt);
+  return true;
+}
+
+/**
  * Validates a session token string
- * Returns { userId, role, expiresAt } or null if invalid/expired
+ * Returns { userId, role, issuedAt, expiresAt } or null if invalid/expired/revoked
  */
 export function verifySessionToken(tokenString) {
   if (!tokenString || typeof tokenString !== "string" || !tokenString.startsWith("pst.")) {
@@ -74,6 +164,11 @@ export function verifySessionToken(tokenString) {
   }
 
   const [, payloadBase64, signature] = parts;
+
+  // Reject explicitly revoked tokens
+  if (revokedTokens.has(signature)) {
+    return null;
+  }
 
   // Compute expected signature
   const expectedSignature = crypto
@@ -110,9 +205,9 @@ export function verifySessionToken(tokenString) {
 }
 
 /**
- * Extracts and verifies the session token from an Express request
+ * Extracts raw session token string from headers or cookie
  */
-export function getAuthenticatedUserFromRequest(req) {
+export function extractTokenFromRequest(req) {
   const authHeader = req.headers["authorization"] || req.headers["x-auth-token"];
   let token = null;
 
@@ -132,6 +227,14 @@ export function getAuthenticatedUserFromRequest(req) {
     }
   }
 
+  return token;
+}
+
+/**
+ * Extracts and verifies the session token from an Express request
+ */
+export function getAuthenticatedUserFromRequest(req) {
+  const token = extractTokenFromRequest(req);
   if (!token) {
     return null;
   }
@@ -145,6 +248,14 @@ export function getAuthenticatedUserFromRequest(req) {
   const dbUser = dbStore.users.find((u) => u.id === verifiedPayload.userId);
   if (!dbUser) {
     return null;
+  }
+
+  // Invalidate tokens issued prior to the user's most recent password change (CWE-613)
+  if (dbUser.passwordChangedAt && verifiedPayload.issuedAt) {
+    const pwdChangedMs = new Date(dbUser.passwordChangedAt).getTime();
+    if (!Number.isNaN(pwdChangedMs) && verifiedPayload.issuedAt < pwdChangedMs - 1000) {
+      return null;
+    }
   }
 
   return {

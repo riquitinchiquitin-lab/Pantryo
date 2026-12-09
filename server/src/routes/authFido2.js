@@ -4,6 +4,7 @@ import { fido2Service } from "../services/fido2Service.js";
 import {
   getAuthenticatedUserFromRequest,
   issueSessionToken,
+  verifyPending2FAToken,
   requireAuth,
 } from "../services/sessionTokenService.js";
 import { requireAdmin } from "./admin.js";
@@ -693,7 +694,7 @@ router.post("/totp/confirm", requireAuth, (req, res) => {
  */
 router.post("/totp/verify", async (req, res) => {
   try {
-    const { userId, username, code } = req.body;
+    const { userId, username, code, pending2FAToken } = req.body;
     const clientIp = req.ip || req.headers["x-forwarded-for"] || "127.0.0.1";
     const targetIdentifier = username || userId || "anonymous";
 
@@ -709,6 +710,22 @@ router.post("/totp/verify", async (req, res) => {
     if (!user) {
       rateLimiter.recordFailure(clientIp, targetIdentifier);
       return res.status(404).json({ error: "User not found" });
+    }
+
+    // Bind TOTP 2FA to prior password authentication (pending2FAToken) or an already-authenticated session (CWE-287)
+    const activeSessionUser = getAuthenticatedUserFromRequest(req);
+    const pendingPayload = verifyPending2FAToken(
+      pending2FAToken || req.headers["x-pending-2fa-token"]
+    );
+    const hasValidFirstFactor =
+      Boolean(pendingPayload && pendingPayload.userId === user.id) ||
+      Boolean(activeSessionUser);
+
+    if (!hasValidFirstFactor) {
+      rateLimiter.recordFailure(clientIp, targetIdentifier);
+      return res.status(401).json({
+        error: "Password verification is required before completing 6-digit 2FA. Please sign in with your password again.",
+      });
     }
 
     if (!user.totpSecret) {

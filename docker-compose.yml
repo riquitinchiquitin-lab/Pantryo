@@ -21,7 +21,7 @@ services:
     environment:
       - NODE_ENV=production
       - PORT=3000
-      - DATABASE_URL=postgresql://pantryo_admin:pantryo_secure_pass@db:5432/pantryo?schema=public
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-pantryo_admin}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-pantryo}?schema=public
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - APP_URL=${APP_URL:-http://localhost:3000}
       - PANTRYO_ADMIN_NAME=${PANTRYO_ADMIN_NAME:-admin}
@@ -98,7 +98,7 @@ services:
     pids_limit: 100
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-pantryo_admin}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pantryo_secure_pass}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-pantryo}
     volumes:
       - postgres_data:/var/lib/postgresql/data

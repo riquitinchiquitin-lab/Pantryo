@@ -212,6 +212,11 @@ export const LoginSplash: React.FC<LoginSplashProps> = ({
 
       // 2. FIDO2 / 2FA Enforcement check
       if (data.requires2FA) {
+        if (data.pending2FAToken) {
+          try {
+            sessionStorage.setItem('pantryo_pending_2fa_token', data.pending2FAToken);
+          } catch (_) {}
+        }
         setFidoModal({
           isOpen: true,
           targetUser: authenticatedUser,

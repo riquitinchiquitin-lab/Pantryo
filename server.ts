@@ -72,8 +72,8 @@ const PORT = 3000;
 // Security hardening: Prevent information disclosure of server framework (CWE-200)
 app.disable("x-powered-by");
 
-// Trust reverse proxy headers from Cloudflare Tunnel / Nginx / Caddy
-app.set("trust proxy", true);
+// Trust only the immediate reverse proxy hop (Cloudflare Tunnel / Nginx / Caddy) to prevent X-Forwarded-For spoofing (CWE-348)
+app.set("trust proxy", 1);
 
 // Baseline HTTP Protective Security Headers (SEC-05)
 app.use((req, res, next) => {
@@ -303,37 +303,38 @@ app.use((err: any, req: express.Request, res: express.Response, next: express.Ne
   next(err);
 });
 
-// Universal install scripts for Raspberry Pi, Debian, Ubuntu, Proxmox & Linux distributions
-app.get(["/install.sh", "/install"], (req, res) => {
-  res.setHeader("Content-Type", "text/plain; charset=utf-8");
-  res.sendFile(path.join(process.cwd(), "install.sh"));
-});
+// Universal install scripts & docs (disabled in production by default to reduce stack fingerprinting)
+if (process.env.NODE_ENV !== "production" || process.env.EXPOSE_INSTALL_SCRIPTS === "true") {
+  app.get(["/install.sh", "/install"], (req, res) => {
+    res.setHeader("Content-Type", "text/plain; charset=utf-8");
+    res.sendFile(path.join(process.cwd(), "install.sh"));
+  });
 
-app.get(["/install-proxmox.sh", "/proxmox"], (req, res) => {
-  res.setHeader("Content-Type", "text/plain; charset=utf-8");
-  res.sendFile(path.join(process.cwd(), "install-proxmox.sh"));
-});
+  app.get(["/install-proxmox.sh", "/proxmox"], (req, res) => {
+    res.setHeader("Content-Type", "text/plain; charset=utf-8");
+    res.sendFile(path.join(process.cwd(), "install-proxmox.sh"));
+  });
 
-app.get("/proxmox-lxc.sh", (req, res) => {
-  res.setHeader("Content-Type", "text/plain; charset=utf-8");
-  res.sendFile(path.join(process.cwd(), "proxmox-lxc.sh"));
-});
+  app.get("/proxmox-lxc.sh", (req, res) => {
+    res.setHeader("Content-Type", "text/plain; charset=utf-8");
+    res.sendFile(path.join(process.cwd(), "proxmox-lxc.sh"));
+  });
 
-// Documentation endpoints for GitHub & Homelab runbooks
-app.get(["/README.md", "/readme"], (req, res) => {
-  res.setHeader("Content-Type", "text/markdown; charset=utf-8");
-  res.sendFile(path.join(process.cwd(), "README.md"));
-});
+  app.get(["/README.md", "/readme"], (req, res) => {
+    res.setHeader("Content-Type", "text/markdown; charset=utf-8");
+    res.sendFile(path.join(process.cwd(), "README.md"));
+  });
 
-app.get(["/INSTALLATION.md", "/installation", "/install-guide"], (req, res) => {
-  res.setHeader("Content-Type", "text/markdown; charset=utf-8");
-  res.sendFile(path.join(process.cwd(), "INSTALLATION.md"));
-});
+  app.get(["/INSTALLATION.md", "/installation", "/install-guide"], (req, res) => {
+    res.setHeader("Content-Type", "text/markdown; charset=utf-8");
+    res.sendFile(path.join(process.cwd(), "INSTALLATION.md"));
+  });
 
-app.get(["/FEATURES.md", "/features", "/feature-guide"], (req, res) => {
-  res.setHeader("Content-Type", "text/markdown; charset=utf-8");
-  res.sendFile(path.join(process.cwd(), "FEATURES.md"));
-});
+  app.get(["/FEATURES.md", "/features", "/feature-guide"], (req, res) => {
+    res.setHeader("Content-Type", "text/markdown; charset=utf-8");
+    res.sendFile(path.join(process.cwd(), "FEATURES.md"));
+  });
+}
 
 // Universal PWA manifest and service worker headers for installability (dev & prod)
 app.get("/sw.js", (req, res, next) => {

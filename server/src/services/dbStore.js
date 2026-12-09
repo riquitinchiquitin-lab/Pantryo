@@ -81,7 +81,8 @@ export function setActiveServerKey(newKey) {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
-    fs.writeFileSync(MASTER_KEY_FILE, customActiveKey, "utf8");
+    fs.writeFileSync(MASTER_KEY_FILE, customActiveKey, { encoding: "utf8", mode: 0o600 });
+    try { fs.chmodSync(MASTER_KEY_FILE, 0o600); } catch (_) {}
   } catch (e) {
     console.error("[Pantryo DB] Failed to save master key file:", e.message);
   }
@@ -979,7 +980,12 @@ class EncryptedDatabaseStore {
           if (envPass && !adminUser.passwordHash) {
             adminUser.passwordHash = hashPassword(envPass);
           } else if (!adminUser.passwordHash) {
-            adminUser.passwordHash = hashPassword("YourSecurePassword2026!");
+            const generatedOneTimePwd = crypto.randomBytes(12).toString("base64url");
+            adminUser.passwordHash = hashPassword(generatedOneTimePwd);
+            adminUser.mustChangePassword = true;
+            console.warn(
+              `[Pantryo DB] Generated one-time fallback Admin password (must change on login): ${generatedOneTimePwd}`
+            );
           }
         }
 

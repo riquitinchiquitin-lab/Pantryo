@@ -544,15 +544,31 @@ export const fido2Client = {
     userIdOrUsername: string,
     code: string
   ): Promise<AuthenticationResult> {
+    let pending2FAToken: string | undefined;
+    if (typeof sessionStorage !== "undefined") {
+      try {
+        pending2FAToken = sessionStorage.getItem("pantryo_pending_2fa_token") || undefined;
+      } catch (_) {}
+    }
+
     const res = await fetch("/api/v1/auth/fido2/totp/verify", {
       method: "POST",
       headers: getAuthHeaders(),
-      body: JSON.stringify({ userId: userIdOrUsername, code }),
+      body: JSON.stringify({
+        userId: userIdOrUsername,
+        code,
+        ...(pending2FAToken ? { pending2FAToken } : {}),
+      }),
     });
 
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error || "Invalid 6-digit code");
+    }
+    if (typeof sessionStorage !== "undefined") {
+      try {
+        sessionStorage.removeItem("pantryo_pending_2fa_token");
+      } catch (_) {}
     }
     const data = await res.json();
     saveAuthSession(data);

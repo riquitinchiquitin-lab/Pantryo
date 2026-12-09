@@ -11,7 +11,10 @@ import { resetGeminiClient as resetVisionGemini } from "../services/geminiVision
 import { resetGeminiClient as resetRecipeGemini } from "../services/geminiRecipeParser.js";
 import {
   getAuthenticatedUserFromRequest,
+  extractTokenFromRequest,
   issueSessionToken,
+  issuePending2FAToken,
+  revokeSessionToken,
 } from "../services/sessionTokenService.js";
 import { getMonitoredScans, getPhotoFilePath } from "../services/photoMonitor.js";
 import { validateSafeExternalUrl, safeFetch } from "../services/ssrfGuard.js";
@@ -1708,6 +1711,7 @@ router.post("/login", async (req, res) => {
     // On fresh install or default accounts with no 2FA credentials, allow direct password login.
     const hasAny2FA = hasCreds || hasTotp;
     if (hasAny2FA && (user.fido2Enforced || isGlobalEnforced)) {
+      const pending2FAToken = issuePending2FAToken(user);
       if (hasCreds) {
         return res.json({
           success: true,
@@ -1716,6 +1720,7 @@ router.post("/login", async (req, res) => {
           userId: user.id,
           user,
           hasTotp,
+          pending2FAToken,
           message: "FIDO2 2FA verification required.",
         });
       } else if (hasTotp) {
@@ -1726,6 +1731,7 @@ router.post("/login", async (req, res) => {
           userId: user.id,
           user,
           hasTotp: true,
+          pending2FAToken,
           message: "2ème facteur à 6 chiffres requis.",
         });
       }
@@ -1760,10 +1766,14 @@ router.get("/me", (req, res) => {
 
 /**
  * POST /api/v1/auth/logout
- * Acknowledges session termination and clears session cookie
+ * Revokes session token server-side and clears session cookie
  */
 router.post("/logout", (req, res) => {
   try {
+    const token = extractTokenFromRequest(req);
+    if (token) {
+      revokeSessionToken(token);
+    }
     if (res.clearCookie) {
       res.clearCookie("pantryo_session", { path: "/" });
     }
