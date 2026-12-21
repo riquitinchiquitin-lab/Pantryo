@@ -1006,7 +1006,7 @@ class EncryptedDatabaseStore {
           });
         }
 
-        this.persistToEncryptedDisk();
+        this.schedulePersistToEncryptedDisk(2000);
         console.log(
           `[Pantryo DB] Successfully loaded from SQLCipher SQLite database with ${this.items.length} items, ${this.customRecipes.length} recipes, ${this.users.length} users.`
         );
@@ -1228,11 +1228,11 @@ class EncryptedDatabaseStore {
         console.warn("[Pantryo DB] SQLCipher snapshot write warning:", sqlErr.message);
       }
 
-      // 2. Save encrypted AES-256-GCM file snapshot
+      // 2. Save encrypted AES-256-GCM file snapshot (HKDF-SHA512 for high-entropy server key: <1ms, non-blocking)
       try {
         const keyToUse = customKey || getActiveServerKey();
-        const encrypted = encryptData(snapshot, keyToUse);
-        fs.writeFileSync(ENCRYPTED_DB_FILE, JSON.stringify(encrypted, null, 2), "utf8");
+        const encrypted = encryptData(snapshot, keyToUse, { kdf: "hkdf-sha512" });
+        fs.writeFileSync(ENCRYPTED_DB_FILE, JSON.stringify(encrypted), "utf8");
         anySaved = true;
       } catch (fileErr) {
         console.warn("[Pantryo DB] Encrypted disk write warning:", fileErr.message);

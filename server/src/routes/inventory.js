@@ -16,6 +16,7 @@ import { recordMonitoredPhoto } from "../services/photoMonitor.js";
 import { reconcileItemsWithLocalDb } from "../services/inventoryReconciler.js";
 
 const router = express.Router();
+const bilingualCache = new Map();
 
 /**
  * Household Storage with AES-256-GCM Encrypted Disk Persistence
@@ -1996,9 +1997,21 @@ router.get("/household/:id", (req, res) => {
         }
 
         const langParam = String(req.query.language || "FR").toUpperCase();
-        const biling = getBilingualNames(item.name, langParam);
-        const nameFr = item.nameFr || biling.nameFr;
-        const nameEn = item.nameEn || biling.nameEn;
+        let nameFr = item.nameFr;
+        let nameEn = item.nameEn;
+        if (!nameFr || !nameEn) {
+          const cacheKey = `${langParam}:${item.name}`;
+          let biling = bilingualCache.get(cacheKey);
+          if (!biling) {
+            biling = getBilingualNames(item.name, langParam);
+            if (bilingualCache.size >= 1500) {
+              bilingualCache.clear();
+            }
+            bilingualCache.set(cacheKey, biling);
+          }
+          nameFr = nameFr || biling.nameFr;
+          nameEn = nameEn || biling.nameEn;
+        }
         const localizedName = langParam === "FR" ? (nameFr || item.name) : (nameEn || item.name);
 
         return {

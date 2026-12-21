@@ -162,9 +162,20 @@ export function verifyPassword(password, storedHash) {
 }
 
 /**
- * Encrypts an object or string using AES-256-GCM with a passphrase (via memory-hard scrypt + 256-bit salt) or binary key
+ * Derives a 256-bit AES key from high-entropy key material using HKDF-SHA512 (<0.1ms, non-blocking).
+ * Intended for random 256-bit server master keys (NOT human passphrases — use scrypt for passphrases).
  */
-export function encryptData(data, passphraseOrKey) {
+export function deriveKeyHkdf(keyMaterial, salt) {
+  return Buffer.from(
+    crypto.hkdfSync("sha512", Buffer.from(keyMaterial, "utf8"), salt, Buffer.from("pantryo-aes256gcm-v2"), PBKDF2_KEYLEN)
+  );
+}
+
+/**
+ * Encrypts an object or string using AES-256-GCM with a passphrase (via memory-hard scrypt + 256-bit salt),
+ * a high-entropy server key (via hkdf-sha512 when options.kdf === "hkdf-sha512"), or a binary key Buffer.
+ */
+export function encryptData(data, passphraseOrKey, options = {}) {
   const plaintext = typeof data === "string" ? data : JSON.stringify(data);
   const iv = crypto.randomBytes(12); // 96-bit standard for GCM
   let key;
@@ -175,9 +186,14 @@ export function encryptData(data, passphraseOrKey) {
   if (typeof passphraseOrKey === "string") {
     const salt = crypto.randomBytes(32); // 256-bit salt
     saltHex = salt.toString("hex");
-    kdf = "scrypt";
-    kdfParams = { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P };
-    key = deriveKeyScrypt(passphraseOrKey, salt, kdfParams);
+    if (options.kdf === "hkdf-sha512") {
+      kdf = "hkdf-sha512";
+      key = deriveKeyHkdf(passphraseOrKey, salt);
+    } else {
+      kdf = "scrypt";
+      kdfParams = { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P };
+      key = deriveKeyScrypt(passphraseOrKey, salt, kdfParams);
+    }
   } else if (Buffer.isBuffer(passphraseOrKey)) {
     key = passphraseOrKey;
   } else {
@@ -192,7 +208,8 @@ export function encryptData(data, passphraseOrKey) {
   return {
     algorithm: ALGORITHM,
     encrypted: true,
-    ...(kdf ? { kdf, kdfParams } : {}),
+    ...(kdf ? { kdf } : {}),
+    ...(kdfParams ? { kdfParams } : {}),
     salt: saltHex,
     iv: iv.toString("hex"),
     authTag,
@@ -201,7 +218,7 @@ export function encryptData(data, passphraseOrKey) {
 }
 
 /**
- * Decrypts an AES-256-GCM encrypted payload (supports scrypt v2 and legacy PBKDF2 payloads)
+ * Decrypts an AES-256-GCM encrypted payload (supports hkdf-sha512, scrypt, pbkdf2-sha512, and legacy PBKDF2 payloads)
  */
 export function decryptData(encryptedPayload, passphraseOrKey) {
   const { iv, authTag, ciphertext, salt, kdf, kdfParams } = encryptedPayload;
@@ -215,7 +232,9 @@ export function decryptData(encryptedPayload, passphraseOrKey) {
       throw new Error("Missing salt for passphrase-based decryption");
     }
     const saltBuf = Buffer.from(salt, "hex");
-    if (kdf === "scrypt") {
+    if (kdf === "hkdf-sha512") {
+      key = deriveKeyHkdf(passphraseOrKey, saltBuf);
+    } else if (kdf === "scrypt") {
       key = deriveKeyScrypt(passphraseOrKey, saltBuf, kdfParams || {});
     } else if (kdf === "pbkdf2-sha512") {
       const normalized = passphraseOrKey.normalize("NFKC");
