@@ -14,7 +14,7 @@ const PBKDF2_DIGEST = "sha256";
 const ALGORITHM = "aes-256-gcm";
 
 /**
- * Derives a 256-bit key from a passphrase and salt using PBKDF2 with Unicode NFKC normalization
+ * Derives a 256-bit key from a passphrase and salt using legacy PBKDF2-HMAC-SHA256 with Unicode NFKC normalization
  */
 export function deriveKey(passphrase, salt) {
   const normalized = typeof passphrase === "string" ? passphrase.normalize("NFKC") : passphrase;
@@ -22,7 +22,24 @@ export function deriveKey(passphrase, salt) {
 }
 
 /**
- * Computes SHA-256 checksum of a string or buffer
+ * Derives a 256-bit key from a passphrase and salt using memory-hard scrypt with Unicode NFKC normalization.
+ * Provides strong offline resistance and 256-bit symmetric key material (~128-bit post-quantum security margin).
+ */
+export function deriveKeyScrypt(passphrase, salt, params = {}) {
+  const normalized = typeof passphrase === "string" ? passphrase.normalize("NFKC") : passphrase;
+  const N = Number.isInteger(params.N) && params.N >= 16384 && params.N <= 131072 ? params.N : SCRYPT_N;
+  const r = Number.isInteger(params.r) && params.r >= 1 && params.r <= 16 ? params.r : SCRYPT_R;
+  const p = Number.isInteger(params.p) && params.p >= 1 && params.p <= 4 ? params.p : SCRYPT_P;
+  return crypto.scryptSync(normalized, salt, PBKDF2_KEYLEN, {
+    N,
+    r,
+    p,
+    maxmem: SCRYPT_MAXMEM,
+  });
+}
+
+/**
+ * Computes SHA-256 checksum of a string or buffer (legacy compatible)
  */
 export function computeChecksum(data) {
   const content = typeof data === "string" ? data : JSON.stringify(data);
@@ -30,13 +47,21 @@ export function computeChecksum(data) {
 }
 
 /**
+ * Computes SHA-512 checksum of a string or buffer (256-bit post-quantum collision/preimage margin)
+ */
+export function computeChecksum512(data) {
+  const content = typeof data === "string" ? data : JSON.stringify(data);
+  return crypto.createHash("sha512").update(content).digest("hex");
+}
+
+/**
  * Hashes a password using modern memory-hard scrypt KDF (or Argon2 equivalent)
- * with a fresh 128-bit cryptographic salt and Unicode NFKC normalization.
+ * with a fresh 256-bit cryptographic salt and Unicode NFKC normalization.
  * Meets NIST SP 800-63B memory-hard KDF requirements to defeat GPU/ASIC cracking rigs.
  */
 export function hashPassword(password) {
   const normalized = (password || "").normalize("NFKC");
-  const salt = crypto.randomBytes(16).toString("hex");
+  const salt = crypto.randomBytes(32).toString("hex");
   const hash = crypto
     .scryptSync(normalized, salt, SCRYPT_KEYLEN, {
       N: SCRYPT_N,
@@ -53,18 +78,19 @@ export function hashPassword(password) {
  */
 export function hashPasswordPbkdf2(password, iterations = PBKDF2_HIGH_ITERATIONS) {
   const normalized = (password || "").normalize("NFKC");
-  const salt = crypto.randomBytes(16).toString("hex");
+  const salt = crypto.randomBytes(32).toString("hex");
   const hash = crypto
-    .pbkdf2Sync(normalized, salt, iterations, 64, PBKDF2_DIGEST)
+    .pbkdf2Sync(normalized, salt, iterations, 64, "sha512")
     .toString("hex");
-  return `pbkdf2:${salt}:${iterations}:${hash}`;
+  return `pbkdf2-sha512:${salt}:${iterations}:${hash}`;
 }
 
 /**
  * Verifies a password against a stored hash with Unicode NFKC normalization.
  * Supports:
  * - Modern memory-hard scrypt (`scrypt:salt:hash`)
- * - High-iteration PBKDF2 (`pbkdf2:salt:iterations:hash`)
+ * - High-iteration PBKDF2-SHA512 (`pbkdf2-sha512:salt:iterations:hash`)
+ * - High-iteration PBKDF2-SHA256 (`pbkdf2:salt:iterations:hash`)
  * - Legacy PBKDF2 (`salt:hash`)
  * Utilizes constant-time timingSafeEqual comparison to prevent side-channel timing attacks.
  */
@@ -84,6 +110,20 @@ export function verifyPassword(password, storedHash) {
           p: SCRYPT_P,
           maxmem: SCRYPT_MAXMEM,
         })
+        .toString("hex");
+      return crypto.timingSafeEqual(
+        Buffer.from(computedHash, "hex"),
+        Buffer.from(originalHash, "hex")
+      );
+    }
+
+    if (storedHash.startsWith("pbkdf2-sha512:")) {
+      const parts = storedHash.split(":");
+      if (parts.length !== 4) return false;
+      const [, salt, iterStr, originalHash] = parts;
+      const iters = parseInt(iterStr, 10) || PBKDF2_HIGH_ITERATIONS;
+      const computedHash = crypto
+        .pbkdf2Sync(normalized, salt, iters, 64, "sha512")
         .toString("hex");
       return crypto.timingSafeEqual(
         Buffer.from(computedHash, "hex"),
@@ -122,18 +162,22 @@ export function verifyPassword(password, storedHash) {
 }
 
 /**
- * Encrypts an object or string using AES-256-GCM with a passphrase or binary key
+ * Encrypts an object or string using AES-256-GCM with a passphrase (via memory-hard scrypt + 256-bit salt) or binary key
  */
 export function encryptData(data, passphraseOrKey) {
   const plaintext = typeof data === "string" ? data : JSON.stringify(data);
   const iv = crypto.randomBytes(12); // 96-bit standard for GCM
   let key;
   let saltHex = null;
+  let kdf = null;
+  let kdfParams = null;
 
   if (typeof passphraseOrKey === "string") {
-    const salt = crypto.randomBytes(16);
+    const salt = crypto.randomBytes(32); // 256-bit salt
     saltHex = salt.toString("hex");
-    key = deriveKey(passphraseOrKey, salt);
+    kdf = "scrypt";
+    kdfParams = { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P };
+    key = deriveKeyScrypt(passphraseOrKey, salt, kdfParams);
   } else if (Buffer.isBuffer(passphraseOrKey)) {
     key = passphraseOrKey;
   } else {
@@ -148,6 +192,7 @@ export function encryptData(data, passphraseOrKey) {
   return {
     algorithm: ALGORITHM,
     encrypted: true,
+    ...(kdf ? { kdf, kdfParams } : {}),
     salt: saltHex,
     iv: iv.toString("hex"),
     authTag,
@@ -156,10 +201,10 @@ export function encryptData(data, passphraseOrKey) {
 }
 
 /**
- * Decrypts an AES-256-GCM encrypted payload
+ * Decrypts an AES-256-GCM encrypted payload (supports scrypt v2 and legacy PBKDF2 payloads)
  */
 export function decryptData(encryptedPayload, passphraseOrKey) {
-  const { iv, authTag, ciphertext, salt } = encryptedPayload;
+  const { iv, authTag, ciphertext, salt, kdf, kdfParams } = encryptedPayload;
   if (!iv || !authTag || !ciphertext) {
     throw new Error("Invalid encrypted payload structure");
   }
@@ -169,7 +214,17 @@ export function decryptData(encryptedPayload, passphraseOrKey) {
     if (!salt) {
       throw new Error("Missing salt for passphrase-based decryption");
     }
-    key = deriveKey(passphraseOrKey, Buffer.from(salt, "hex"));
+    const saltBuf = Buffer.from(salt, "hex");
+    if (kdf === "scrypt") {
+      key = deriveKeyScrypt(passphraseOrKey, saltBuf, kdfParams || {});
+    } else if (kdf === "pbkdf2-sha512") {
+      const normalized = passphraseOrKey.normalize("NFKC");
+      const iters = kdfParams?.iterations || PBKDF2_HIGH_ITERATIONS;
+      key = crypto.pbkdf2Sync(normalized, saltBuf, iters, PBKDF2_KEYLEN, "sha512");
+    } else {
+      // Legacy payload without kdf field (PBKDF2-HMAC-SHA256, 100k iterations)
+      key = deriveKey(passphraseOrKey, saltBuf);
+    }
   } else if (Buffer.isBuffer(passphraseOrKey)) {
     key = passphraseOrKey;
   } else {

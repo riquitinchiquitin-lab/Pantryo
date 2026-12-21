@@ -6,6 +6,7 @@ import {
   encryptData,
   decryptData,
   computeChecksum,
+  computeChecksum512,
   hashPassword,
   verifyPassword,
 } from "./cryptoService.js";
@@ -1464,7 +1465,7 @@ class EncryptedDatabaseStore {
       learnedProducts: Array.isArray(this.learnedProducts) ? this.learnedProducts : [],
     };
 
-    const checksum = computeChecksum(rawData);
+    const checksum = computeChecksum512(rawData);
     const recordCounts = {
       items: this.items.length,
       plannedMeals: this.plannedMeals.length,
@@ -1486,6 +1487,8 @@ class EncryptedDatabaseStore {
           exportedAt: rawData.exportedAt,
           isEncrypted: true,
           algorithm: "AES-256-GCM",
+          kdf: encrypted.kdf || "scrypt",
+          checksumAlgorithm: "sha512",
           checksum,
           recordCounts,
         },
@@ -1499,6 +1502,7 @@ class EncryptedDatabaseStore {
         schemaVersion: "1.0",
         exportedAt: rawData.exportedAt,
         isEncrypted: false,
+        checksumAlgorithm: "sha512",
         checksum,
         recordCounts,
       },
@@ -1535,10 +1539,13 @@ class EncryptedDatabaseStore {
       throw new Error("Corrupted backup data: unable to parse inner records");
     }
 
-    // Optional Checksum Validation
+    // Optional Checksum Validation (supports SHA-512 and legacy SHA-256 backups)
     if (backupPackage.metadata?.checksum) {
-      const computed = computeChecksum(restoredData);
-      if (computed !== backupPackage.metadata.checksum) {
+      const expected = String(backupPackage.metadata.checksum);
+      const useSha512 =
+        backupPackage.metadata?.checksumAlgorithm === "sha512" || expected.length === 128;
+      const computed = useSha512 ? computeChecksum512(restoredData) : computeChecksum(restoredData);
+      if (computed !== expected) {
         console.warn("[Pantryo DB] Checksum mismatch during restore (continuing if data valid)");
       }
     }

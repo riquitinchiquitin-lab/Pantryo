@@ -1,6 +1,7 @@
 import "dotenv/config";
 import express from "express";
 import http from "http";
+import https from "https";
 import path from "path";
 import fs from "fs";
 import { pathToFileURL } from "url";
@@ -66,8 +67,53 @@ function getBuildId(): string {
 }
 
 const app = express();
-const server = http.createServer(app);
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
+
+/**
+ * Creates either a native TLS 1.3 server with hybrid post-quantum key exchange (X25519MLKEM768)
+ * when TLS_CERT_PATH & TLS_KEY_PATH are provided, or a standard HTTP server for reverse-proxy deployments.
+ */
+function createHttpOrPqcTlsServer(expressApp: express.Express): {
+  server: http.Server | https.Server;
+  protocol: "http" | "https";
+  pqcHybridTls: boolean;
+} {
+  const certPath = process.env.TLS_CERT_PATH?.trim();
+  const keyPath = process.env.TLS_KEY_PATH?.trim();
+
+  if (certPath && keyPath && fs.existsSync(certPath) && fs.existsSync(keyPath)) {
+    const cert = fs.readFileSync(certPath);
+    const key = fs.readFileSync(keyPath);
+    const baseOpts: https.ServerOptions = {
+      cert,
+      key,
+      minVersion: "TLSv1.3",
+      ciphers: "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256",
+    };
+
+    try {
+      // Enable hybrid post-quantum key exchange (NIST FIPS 203 ML-KEM-768 + X25519) when supported by OpenSSL
+      const pqcServer = https.createServer(
+        { ...baseOpts, ecdhCurve: "X25519MLKEM768:X25519:P-384:P-256" },
+        expressApp
+      );
+      return { server: pqcServer, protocol: "https", pqcHybridTls: true };
+    } catch (err: any) {
+      console.warn(
+        `[Pantryo TLS] Host OpenSSL does not yet support X25519MLKEM768 (${err?.message || err}); falling back to TLS 1.3 X25519/P-384.`
+      );
+      const classicalServer = https.createServer(
+        { ...baseOpts, ecdhCurve: "X25519:P-384:P-256" },
+        expressApp
+      );
+      return { server: classicalServer, protocol: "https", pqcHybridTls: false };
+    }
+  }
+
+  return { server: http.createServer(expressApp), protocol: "http", pqcHybridTls: false };
+}
+
+const { server, protocol: SERVER_PROTOCOL, pqcHybridTls: PQC_HYBRID_TLS_ACTIVE } = createHttpOrPqcTlsServer(app);
 
 // Security hardening: Prevent information disclosure of server framework (CWE-200)
 app.disable("x-powered-by");
@@ -429,7 +475,13 @@ async function startServer() {
   }
 
   server.listen(PORT, "0.0.0.0", () => {
-    console.log(`[Pantryo] Server running on http://0.0.0.0:${PORT}`);
+    const tlsLabel =
+      SERVER_PROTOCOL === "https"
+        ? PQC_HYBRID_TLS_ACTIVE
+          ? " (TLS 1.3 + X25519MLKEM768 Hybrid PQC)"
+          : " (TLS 1.3)"
+        : "";
+    console.log(`[Pantryo] Server running on ${SERVER_PROTOCOL}://0.0.0.0:${PORT}${tlsLabel}`);
     if (process.env.NODE_ENV === "production") {
       initAutomatedUpdateScheduler();
     }

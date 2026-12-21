@@ -1,0 +1,23 @@
+# Pantryo Post-Quantum Hybrid TLS 1.3 Reverse Proxy Configuration (Caddy 2.9+ / Go 1.24+)
+# Go 1.24+ enables TLS 1.3 hybrid post-quantum key exchange (X25519MLKEM768) automatically.
+#
+# Usage:
+#   1. Replace pantryo.example.com with your domain.
+#   2. Run: caddy run --config deploy/tls-pqc/Caddyfile.pqc
+
+pantryo.example.com {
+    tls {
+        protocols tls1.3
+    }
+
+    header {
+        Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+        -Server
+    }
+
+    request_body {
+        max_size 50MB
+    }
+
+    reverse_proxy 127.0.0.1:3000
+}

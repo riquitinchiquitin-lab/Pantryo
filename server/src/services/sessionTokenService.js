@@ -18,7 +18,7 @@ function getSessionSecret() {
       const existing = fs.readFileSync(secretFile, "utf8").trim();
       if (existing.length >= 32) return existing;
     }
-    const generated = crypto.randomBytes(32).toString("hex");
+    const generated = crypto.randomBytes(64).toString("hex");
     const dataDir = path.dirname(secretFile);
     if (!fs.existsSync(dataDir)) {
       fs.mkdirSync(dataDir, { recursive: true });
@@ -28,7 +28,7 @@ function getSessionSecret() {
   } catch {
     // Stable HMAC fallback derived from master key so sessions survive restarts on readonly volumes
     const master = getActiveServerKey();
-    return crypto.createHmac("sha256", master).update("pantryo-session-salt-stable-v1").digest("hex");
+    return crypto.createHmac("sha512", master).update("pantryo-session-salt-stable-v1").digest("hex");
   }
 }
 
@@ -47,8 +47,8 @@ const pruneInterval = setInterval(pruneRevokedTokens, 10 * 60 * 1000);
 if (typeof pruneInterval.unref === "function") pruneInterval.unref();
 
 /**
- * Issues a cryptographically signed HMAC-SHA256 session token
- * Token format: pst.<base64Payload>.<hmacSignatureHex>
+ * Issues a cryptographically signed HMAC-SHA512 session token (256-bit post-quantum MAC margin)
+ * Token format: pst2.<base64Payload>.<hmacSha512Hex>
  */
 export function issueSessionToken(user, expiresInDays = 7) {
   if (!user || !user.id) {
@@ -64,15 +64,15 @@ export function issueSessionToken(user, expiresInDays = 7) {
 
   const payloadBase64 = Buffer.from(JSON.stringify(payload)).toString("base64url");
   const signature = crypto
-    .createHmac("sha256", SESSION_SECRET)
-    .update(payloadBase64)
+    .createHmac("sha512", SESSION_SECRET)
+    .update(`pst2.${payloadBase64}`)
     .digest("hex");
 
-  return `pst.${payloadBase64}.${signature}`;
+  return `pst2.${payloadBase64}.${signature}`;
 }
 
 /**
- * Issues a short-lived (5 min) signed pending-2FA token after password verification (CWE-287)
+ * Issues a short-lived (5 min) signed pending-2FA token (HMAC-SHA512) after password verification (CWE-287)
  */
 export function issuePending2FAToken(user, ttlMinutes = 5) {
   if (!user || !user.id) {
@@ -88,29 +88,32 @@ export function issuePending2FAToken(user, ttlMinutes = 5) {
 
   const payloadBase64 = Buffer.from(JSON.stringify(payload)).toString("base64url");
   const signature = crypto
-    .createHmac("sha256", SESSION_SECRET)
-    .update(`p2fa.${payloadBase64}`)
+    .createHmac("sha512", SESSION_SECRET)
+    .update(`p2fa2.${payloadBase64}`)
     .digest("hex");
 
-  return `p2fa.${payloadBase64}.${signature}`;
+  return `p2fa2.${payloadBase64}.${signature}`;
 }
 
 /**
- * Verifies a short-lived pending-2FA token
+ * Verifies a short-lived pending-2FA token (supports p2fa2 HMAC-SHA512 and legacy p2fa HMAC-SHA256)
  */
 export function verifyPending2FAToken(tokenString) {
-  if (!tokenString || typeof tokenString !== "string" || !tokenString.startsWith("p2fa.")) {
+  if (!tokenString || typeof tokenString !== "string") {
     return null;
   }
+
+  const isV2 = tokenString.startsWith("p2fa2.");
+  const isV1 = !isV2 && tokenString.startsWith("p2fa.");
+  if (!isV2 && !isV1) return null;
 
   const parts = tokenString.split(".");
   if (parts.length !== 3) return null;
 
-  const [, payloadBase64, signature] = parts;
-  const expectedSignature = crypto
-    .createHmac("sha256", SESSION_SECRET)
-    .update(`p2fa.${payloadBase64}`)
-    .digest("hex");
+  const [prefix, payloadBase64, signature] = parts;
+  const expectedSignature = isV2
+    ? crypto.createHmac("sha512", SESSION_SECRET).update(`${prefix}.${payloadBase64}`).digest("hex")
+    : crypto.createHmac("sha256", SESSION_SECRET).update(`${prefix}.${payloadBase64}`).digest("hex");
 
   const sigBuffer = Buffer.from(signature, "hex");
   const expectedBuffer = Buffer.from(expectedSignature, "hex");
@@ -134,7 +137,11 @@ export function verifyPending2FAToken(tokenString) {
  * Revokes an active session token immediately (e.g., on logout)
  */
 export function revokeSessionToken(tokenString) {
-  if (!tokenString || typeof tokenString !== "string" || !tokenString.startsWith("pst.")) {
+  if (
+    !tokenString ||
+    typeof tokenString !== "string" ||
+    (!tokenString.startsWith("pst2.") && !tokenString.startsWith("pst."))
+  ) {
     return false;
   }
   const parts = tokenString.split(".");
@@ -150,11 +157,17 @@ export function revokeSessionToken(tokenString) {
 }
 
 /**
- * Validates a session token string
+ * Validates a session token string (supports pst2 HMAC-SHA512 and legacy pst HMAC-SHA256)
  * Returns { userId, role, issuedAt, expiresAt } or null if invalid/expired/revoked
  */
 export function verifySessionToken(tokenString) {
-  if (!tokenString || typeof tokenString !== "string" || !tokenString.startsWith("pst.")) {
+  if (!tokenString || typeof tokenString !== "string") {
+    return null;
+  }
+
+  const isV2 = tokenString.startsWith("pst2.");
+  const isV1 = !isV2 && tokenString.startsWith("pst.");
+  if (!isV2 && !isV1) {
     return null;
   }
 
@@ -171,10 +184,9 @@ export function verifySessionToken(tokenString) {
   }
 
   // Compute expected signature
-  const expectedSignature = crypto
-    .createHmac("sha256", SESSION_SECRET)
-    .update(payloadBase64)
-    .digest("hex");
+  const expectedSignature = isV2
+    ? crypto.createHmac("sha512", SESSION_SECRET).update(`pst2.${payloadBase64}`).digest("hex")
+    : crypto.createHmac("sha256", SESSION_SECRET).update(payloadBase64).digest("hex");
 
   // Constant-time comparison to prevent timing attacks
   const sigBuffer = Buffer.from(signature, "hex");

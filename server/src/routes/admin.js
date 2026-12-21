@@ -1272,10 +1272,38 @@ router.get("/nist-policy", (req, res) => {
         sequentialPatternsScreened: true,
       },
       storageAndHandling: {
-        memoryHardKdf: "scrypt (N=32768, r=8, p=1, maxmem=64MB)",
+        memoryHardKdf: "scrypt (N=32768, r=8, p=1, maxmem=64MB, 256-bit salt)",
         legacyPbkdf2Supported: true,
         progressiveThrottling: true,
         permanentLockoutDisabled: true,
+      },
+      postQuantumReadiness: {
+        dataAtRest: {
+          status: "PQ-READY",
+          algorithms: "AES-256-GCM + SQLCipher AES-256-CBC (PBKDF2/HMAC-SHA512)",
+          kdf: "scrypt (N=32768, r=8, p=1, 256-bit salt)",
+          effectivePqMarginBits: 128,
+        },
+        sessionAndAuthTokens: {
+          status: "PQ-READY",
+          algorithm: "HMAC-SHA512 (pst2 / p2fa2) with 512-bit secret",
+          effectivePqMarginBits: 256,
+        },
+        backupIntegrity: {
+          status: "PQ-READY",
+          algorithm: "SHA-512 checksum + scrypt/AES-256-GCM",
+          effectivePqMarginBits: 256,
+        },
+        transportTls: {
+          status: process.env.TLS_CERT_PATH && process.env.TLS_KEY_PATH ? "NATIVE-TLS13-HYBRID-PQC" : "PROXY-MANAGED",
+          recommendedKeyExchange: "TLS 1.3 with X25519MLKEM768 hybrid key exchange",
+          templates: ["deploy/tls-pqc/nginx-pqc.conf", "deploy/tls-pqc/Caddyfile.pqc"],
+        },
+        webauthnPasskeys: {
+          status: "CRYPTO-AGILE-CLASSICAL",
+          algorithms: "EdDSA (-8), ES384 (-35), ES512 (-36), ES256 (-7), RS256 (-257)",
+          note: "Live challenge signatures are not vulnerable to harvest-now-decrypt-later; ML-DSA will be enabled when standardized in browsers/WebAuthn.",
+        },
       },
       authenticationHierarchy: [
         {

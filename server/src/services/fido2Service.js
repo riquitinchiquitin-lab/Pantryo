@@ -175,6 +175,9 @@ export const fido2Service = {
       userDisplayName: user.name,
       attestationType: "none",
       excludeCredentials,
+      // Crypto-agile preference order: EdDSA (-8), ES384 (-35), ES512 (-36), ES256 (-7), RS256 (-257)
+      // Ready to prepend standardized post-quantum COSE IDs (e.g. ML-DSA) when supported by browsers/authenticators
+      supportedAlgorithmIDs: [-8, -35, -36, -7, -257],
       authenticatorSelection: {
         residentKey: "preferred",
         userVerification: "preferred",
